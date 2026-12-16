@@ -1,0 +1,54 @@
+name: test
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  moto:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ENDPOINT_URL: http://127.0.0.1:5000
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # fake aws with some waste in it, so the scan has something to find
+      - name: moto
+        run: |
+          pip install -q 'moto[server]' boto3
+          moto_server -p 5000 &
+          sleep 5
+          python - <<'PY'
+          import boto3
+          ec2 = boto3.client("ec2")
+          for _ in range(3):
+              ec2.create_volume(AvailabilityZone="us-east-1a", Size=500, VolumeType="gp3")
+          ec2.allocate_address(Domain="vpc")
+          PY
+          cat > clont.yaml <<'YAML'
+          aws:
+            ci:
+              role_arn: arn:aws:iam::123456789012:role/clont-ci
+              regions: [us-east-1]
+          YAML
+
+      - uses: ./
+        id: clont
+
+      - name: check outputs
+        env:
+          SAVINGS: ${{ steps.clont.outputs.savings }}
+          REPORT: ${{ steps.clont.outputs.report }}
+        run: |
+          echo "savings=$SAVINGS"
+          test "$SAVINGS" != "0"
+          python - "$REPORT" <<'PY'
+          import json, sys
+          kinds = {f["kind"] for f in json.load(open(sys.argv[1]))["findings"]}
+          assert {"unattached-ebs", "unassociated-eip"} <= kinds, kinds
+          PY
