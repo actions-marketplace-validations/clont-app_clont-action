@@ -1,0 +1,76 @@
+name: clont cloud waste check
+description: scan aws, kubernetes and vmware for idle and wasted resources, read-only. fail the run on a critical finding.
+author: clont-app
+branding:
+  icon: dollar-sign
+  color: green
+
+inputs:
+  config:
+    description: path to clont.yaml
+    default: clont.yaml
+  version:
+    description: clont version from pypi, e.g. 0.6.0. empty = latest
+    default: ""
+  fail-on-critical:
+    description: fail the step when the scan finds something critical
+    default: "true"
+  report:
+    description: where to write the json summary
+    default: clont-report.json
+  python-version:
+    description: python used to run clont
+    default: "3.14"
+
+outputs:
+  critical:
+    description: number of critical events
+    value: ${{ steps.scan.outputs.critical }}
+  savings:
+    description: estimated monthly savings, per currency, e.g. "494.34 USD"
+    value: ${{ steps.scan.outputs.savings }}
+  report:
+    description: path to the json summary
+    value: ${{ inputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: install clont
+      shell: bash
+      env:
+        CLONT_VERSION: ${{ inputs.version }}
+      run: |
+        pip install --disable-pip-version-check -q "clont${CLONT_VERSION:+==$CLONT_VERSION}"
+        clont --version
+
+    - name: scan
+      id: scan
+      shell: bash
+      env:
+        CLONT_CONFIG: ${{ inputs.config }}
+        REPORT: ${{ inputs.report }}
+        FAIL: ${{ inputs.fail-on-critical }}
+      run: |
+        if [ ! -f "$CLONT_CONFIG" ]; then
+          echo "::error::no clont config at $CLONT_CONFIG"
+          exit 1
+        fi
+        # one cycle only, json so the outputs and the summary come from the same run
+        set +e
+        clont run --config "$CLONT_CONFIG" --summary "$REPORT" --format json --fail-on-critical
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+          echo "::error::clont exited $rc"
+          exit "$rc"
+        fi
+        python3 "$GITHUB_ACTION_PATH/summary.py" "$REPORT"
+        if [ "$rc" -eq 2 ] && [ "$FAIL" = "true" ]; then
+          echo "::error::clont found critical waste, see the job summary"
+          exit 2
+        fi
